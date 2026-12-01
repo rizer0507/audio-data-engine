@@ -42,7 +42,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 SCORE_DROP_YAML = ROOT / "configs" / "normalization" / "fenshen_1015_filler_tokens.yaml"
-THEMES = ("fenshen", "shenpi")
+THEMES = ("fenshen", "shenpi", "cuishou")
 
 from audio_engine.core.manifest import Manifest  # noqa: E402
 from audio_engine.core.transcript_reconcile import (  # noqa: E402
@@ -619,7 +619,7 @@ def evaluate_split(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="按主题汇总 ASR 转写 parquet 成字准 xlsx")
-    parser.add_argument("theme", choices=THEMES, help="fenshen 或 shenpi")
+    parser.add_argument("theme", choices=THEMES, help="fenshen / shenpi / cuishou")
     parser.add_argument("mode", choices=("lora", "full", "lora-full", "rl", "omni", "sophon"))
     parser.add_argument("version", help="例如 v015")
     parser.add_argument("--split", choices=("train", "dev", "both"))

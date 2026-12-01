@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 按主题评测 train / dev，转写结束后写出字准 xlsx。
-# 主题与版本同级：fenshen / shenpi，避免同版本号冲突。
+# 主题与版本同级：fenshen / shenpi / cuishou，避免同版本号冲突。
 # 第五个参数默认 dev，第六个参数默认 best。
 # 先把 gold 放到 datasets/stage1/derived，再自行拉起要用的端口。
 #   full: best 5560, over 5561
@@ -19,6 +19,7 @@
 #   bash scripts/run_asr_eval.sh fenshen full v014
 #   bash scripts/run_asr_eval.sh fenshen lora-full v030
 #   bash scripts/run_asr_eval.sh shenpi full v001
+#   bash scripts/run_asr_eval.sh cuishou lora v001 train best
 #   bash scripts/run_asr_eval.sh fenshen full v014 train best
 #   bash scripts/run_asr_eval.sh fenshen full v014 dev over
 #   bash scripts/run_asr_eval.sh fenshen full v014 both best-over
@@ -39,9 +40,10 @@ SPLIT="${4:-dev}"
 CKPT="${5:-best}"
 
 usage() {
-  echo "用法: bash scripts/run_asr_eval.sh <fenshen|shenpi> <lora|full|lora-full|rl|omni|sophon> <v0xx> [train|dev|both] [all|best|over|best-over]"
+  echo "用法: bash scripts/run_asr_eval.sh <fenshen|shenpi|cuishou> <lora|full|lora-full|rl|omni|sophon> <v0xx> [train|dev|both] [all|best|over|best-over]"
   echo "示例: bash scripts/run_asr_eval.sh fenshen lora-full v030（默认 dev best）"
   echo "示例: bash scripts/run_asr_eval.sh shenpi full v001"
+  echo "示例: bash scripts/run_asr_eval.sh cuishou lora v001 train best"
   echo "示例: bash scripts/run_asr_eval.sh fenshen omni v031"
   echo "示例: bash scripts/run_asr_eval.sh fenshen full v014 train best"
   echo "示例: bash scripts/run_asr_eval.sh fenshen full v014 dev over"
@@ -54,8 +56,8 @@ usage() {
 }
 
 case "$THEME" in
-  fenshen|shenpi) ;;
-  *) echo "主题须为 fenshen 或 shenpi，当前: ${THEME:-<空>}"; usage; exit 1 ;;
+  fenshen|shenpi|cuishou) ;;
+  *) echo "主题须为 fenshen、shenpi 或 cuishou，当前: ${THEME:-<空>}"; usage; exit 1 ;;
 esac
 
 case "$MODE" in

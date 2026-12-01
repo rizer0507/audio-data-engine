@@ -2,6 +2,14 @@
 
 核对日期：2026-11-24。基于分支 `v4.1`、现有文档和部分相关历史对话整理；不是完整聊天导出。
 
+## 2026-11-30 ingested eval parquet 全量补标点
+
+新增 `scripts/punctuate_ingested_eval_parquet.py`：对传入的 `ingested_*.parquet` 全表非空 `label_gold_text` 调用 `http://127.0.0.1:18085/api/punc`（可改 `--url`），按 `id` 缓存断点续跑；`--apply` 回写扁平列并同步 `labels.gold_text`，原地覆盖前备份。本机未连上该服务；需在标点服务本机执行，例如：`python scripts/punctuate_ingested_eval_parquet.py --parquet /path/to/ingested_0521-eval.parquet --apply`。
+
+## 2026-11-30 cuishou gold_dev_v001
+
+`scripts/build_cuishou_gold_v001_dev.py` 从已补标点的 `ingested_0521-eval.parquet` 按 `0 < duration < 10`、非空金标抽样 10000（种子 `42:cuishou:gold_dev_v001`），排除 `train_v005` 的 3000 条 train-time eval，写出 `datasets/stage1/derived/gold_cuishou_dev_v001.parquet`（及 jsonl/meta、`tmp/1130/gold_cuishou_dev_v001.xlsx`）。全为 auto_gold；正式评测门禁通过。服务器评测：`bash scripts/run_asr_eval.sh cuishou lora v001`（默认 dev best）。未跑真实转写。
+
 ## 评测入口主题化与 shenpi gold_dev_v001（2026-11-24）
 
 评测脚本改名并引入同级主题参数 `fenshen|shenpi`：
