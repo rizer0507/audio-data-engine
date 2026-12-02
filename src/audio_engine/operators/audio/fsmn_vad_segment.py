@@ -17,7 +17,6 @@ from audio_engine.core.audio_scene import (
     SCENE_FENSHEN,
     VAD_FENSHEN_SCENES,
     infer_legacy_fenshen_scene,
-    requires_reingest_for_shenpi,
     scene_from_sample_labels,
 )
 from audio_engine.core.fsmn_vad.adapter import (
@@ -68,7 +67,12 @@ def _write_wav_pcm16le(path: Path, pcm16le: bytes, *, sample_rate: int = SR) -> 
 
 
 def _select_fenshen_parents(samples: list[Sample]) -> tuple[list[Sample], dict[str, int]]:
-    """Keep twin parents; reject unmarked approval IDs; skip other scenes."""
+    """Select parents for FSMN VAD.
+
+    Pipeline choice is authoritative: missing ``labels.audio_scene`` keeps the
+    sample. Explicit non-fenshen scenes (approval / cuishou / unknown) are skipped
+    when present so mixed historical manifests still filter cleanly.
+    """
     selected: list[Sample] = []
     stats = {
         "input": len(samples),
@@ -78,11 +82,7 @@ def _select_fenshen_parents(samples: list[Sample]) -> tuple[list[Sample], dict[s
         "legacy_fenshen": 0,
         "missing_scene": 0,
     }
-    blocked: list[str] = []
     for sample in samples:
-        if requires_reingest_for_shenpi(sample.id, sample.labels):
-            blocked.append(sample.id)
-            continue
         scene = scene_from_sample_labels(sample.labels)
         if scene is None:
             legacy = infer_legacy_fenshen_scene(sample.id, sample.labels)
@@ -91,7 +91,6 @@ def _select_fenshen_parents(samples: list[Sample]) -> tuple[list[Sample], dict[s
                 stats["legacy_fenshen"] += 1
                 continue
             stats["missing_scene"] += 1
-            # Historical non-fenshen / non-shenpi parents keep prior FSMN behavior.
             selected.append(sample)
             continue
         if scene in VAD_FENSHEN_SCENES:
@@ -101,13 +100,6 @@ def _select_fenshen_parents(samples: list[Sample]) -> tuple[list[Sample], dict[s
             stats["unknown_scene"] += 1
         else:
             stats["other_scene"] += 1
-    if blocked:
-        preview = ", ".join(blocked[:5])
-        more = "" if len(blocked) <= 5 else f" (+{len(blocked) - 5} more)"
-        raise ValueError(
-            "audio.fsmn_vad_segment: approval parents lack labels.audio_scene and must be "
-            f"re-ingested before either VAD branch: {preview}{more}"
-        )
     stats["selected"] = len(selected)
     return selected, stats
 
@@ -199,8 +191,8 @@ class FsmnVadSegmentOperator(ManifestOperator):
 
     Params
     ------
-    input_audio_key: default ``resampled_16k``
-    output_audio_key: default ``resampled_16k`` (segment WAV; ASR default key)
+    input_audio_key: default ``ingested``
+    output_audio_key: default ``ingested`` (segment WAV; downstream delivery key)
     source_results_dir: relative to run/output; default ``vad_source_results``
     segments_subdir: default ``vad_segments``
     model_runtime_dir / source_model_dir / fenshen_config: real-model paths
@@ -225,8 +217,8 @@ class FsmnVadSegmentOperator(ManifestOperator):
 
     def run(self, samples: list[Sample], config: OperatorConfig) -> list[Sample]:
         params, mock = self.preflight(config.params, mock=config.mock)
-        input_key = str(params.get("input_audio_key", "resampled_16k"))
-        output_key = str(params.get("output_audio_key", "resampled_16k"))
+        input_key = str(params.get("input_audio_key", "ingested"))
+        output_key = str(params.get("output_audio_key", "ingested"))
         if "send_end_result" in params:
             include_eof = bool(params.get("send_end_result"))
         elif "include_eof_fallback" in params:

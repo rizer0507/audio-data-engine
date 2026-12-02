@@ -139,6 +139,8 @@ def publish_kept_segments(
             audio={
                 output_key: str(out_path.resolve()),
                 "normalized_16k": str(normalized_path.resolve()),
+                # New + legacy parent playable pointers (same normalized parent WAV).
+                "parent_ingested": str(normalized_path.resolve()),
                 "parent_resampled_16k": str(normalized_path.resolve()),
             },
             labels=labels,

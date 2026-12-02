@@ -44,11 +44,15 @@ class Sample(BaseModel):
     errors: dict[str, str] = Field(default_factory=dict)
 
     def audio_path(self, key: str = "raw") -> str:
-        if key in self.audio:
-            return self.audio[key]
-        if key == "raw":
-            return self.source_path
-        raise KeyError(f"Audio key '{key}' not found for sample {self.id}")
+        from audio_engine.core.audio_keys import resolve_audio_path
+
+        _resolved_key, path = resolve_audio_path(
+            self.audio,
+            key,
+            sample_id=self.id,
+            source_path=self.source_path,
+        )
+        return path
 
     def get_transcript_text(self, model: str) -> str:
         entry = self.transcripts.get(model, {})

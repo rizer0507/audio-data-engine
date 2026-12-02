@@ -2,19 +2,27 @@
 
 核对日期：2026-11-24。基于分支 `v4.1`、现有文档和部分相关历史对话整理；不是完整聊天导出。
 
+## 2026-12-02 入库去掉 audio-scene：显式 --resample / --pcm-sample-rate / 交付键 ingested
+
+`pipelines/audio_ingest.yaml` 不再跑 `ingest.resolve_audio_scene`，CLI 删除 `--audio-scene`。改为：
+
+- `--resample true|false`（必填）
+- `--pcm-sample-rate`（目录出现任意 `.pcm/.raw` 时必填）
+- `--target-sample-rate 8000|16000`（仅 `--resample true` 时必填）
+
+行为：`--resample false` 时跳过 `audio.resample`，PCM 仅同率封装为 `audio.pcm_wav`，WAV 保留文件头率；`true` 时跳过 `pcm_to_wav`，`audio.resample` 直接处理 WAV/裸 PCM（打印 WAV 源率），写 `audio.resampled_8k|resampled_16k`。`ingest.publish_ingested` 统一写 **`audio.ingested`**，`quality.probe` 与 VAD YAML 默认读该键。混放按后缀分路径；`.pcm` 带 RIFF 头在 validate 拒绝。单测：`tests/test_ingest_audio_params.py`、`tests/test_pcm_to_wav.py`。
+
+## 2026-12-02 交付键兼容：ingested ↔ resampled_16k
+
+`core/audio_keys.py` + `Sample.audio_path`：对交付键按 `ingested` → `resampled_16k` → `resampled_8k` → `pcm_wav` 回落（`raw` 不回落）。工序一 ASR/DNSMOS/augment/eval YAML 默认 `input_audio_key: ingested`；旧 Manifest 仅有 `resampled_16k` 仍可读。VAD publish 增 `parent_ingested`，保留 `parent_resampled_16k`。基线/清洗旧 YAML 未全改，依赖回落。单测：`tests/test_audio_keys.py`。
+
 ## 2026-12-01 ingested → audio-label-master 转换脚本
 
 `scripts/ingested_to_labelmaster_parquet.py`：读 `ingested_*.parquet`（或带同结构字段的引擎表），写出 `*_labelmaster.parquet`。若 `is_vad_segment=true` 且 `source_audio_id==id`（父源/预切通配），降为 legacy（`is_vad_segment=false`，`source_path=audio.resampled_16k`），避免平台 `source_audio_id must not equal child sample_id`；真切段保留并补 `business_record_id`。可选 `--batch`。示例：`python scripts/ingested_to_labelmaster_parquet.py -i datasets/stage1/ingested/<b>/ingested_<b>.parquet`。
 
-## 2026-12-02 --audio-scene cuishou 产物改为 8 kHz / resampled_8k
+## 2026-12-02 / 12-01 audio-scene 入库路径（已废止）
 
-CLI `_apply_audio_scene_force`：仅当 `--audio-scene cuishou` 时，除 `force_scene` 外再改写同流水线 `audio.pcm_to_wav.sample_rate=8000`、`audio.resample` 目标 8000 且 `output_audio_key=resampled_8k`、`quality.probe.input_audio_key=resampled_8k`。常量：`FORCE_SCENE_PRODUCT_RATE` / `FORCE_SCENE_PRODUCT_AUDIO_KEY`。未指定 force 或 force 其他场景时，YAML 默认仍是 16 kHz → `resampled_16k`。文件名自动识别 cuishou 但不传 `--audio-scene` 时产物仍按 YAML 16k。旧批需换批次名重跑。单测：`tests/test_audio_scene.py`。下游若仍只读 `resampled_16k`（如 labelmaster 转换脚本）需另开任务兼容 `resampled_8k`。
-
-## 2026-12-01 催收场景 cuishou 入库 8 kHz 与 --audio-scene 强制
-
-`resolve_audio_scene` 规则升至 `audio_scene/v2`：`cuishou*` → `labels.audio_scene=cuishou`、裸 PCM `source_sample_rate=8000`。未传 `--audio-scene cuishou` 时仍走 YAML 默认升到 16 kHz mono（见上条 12-02 特例）。分身 FSMN 与审批 HTTP VAD 均不选该场景（计 `other_scene`）。旧批次若曾按 `unknown`/16 kHz 误解码，须换新批次名从原始 PCM 重入库。
-
-入库 CLI 增加不可重复 `--audio-scene fenshen|cuishou|shenpi_interview|shenpi_outbound`：注入 `ingest.resolve_audio_scene` 的 `force_scene`，整目录强制该场景与源采样率（目录由操作员控规格）；省略则仍文件名自动识别。一步到位 production / staged 入口暂不转发该参数，请用 `pipelines/audio_ingest.yaml`。单测：`tests/test_audio_scene.py`。
+以下 `--audio-scene` / `FORCE_SCENE_PRODUCT_*` / 入库 `resolve_audio_scene` 驱动采样率的做法已被同日「显式 --resample / audio.ingested」条目取代；保留段落仅作历史对照。场景解析模块仍可供 VAD 历史标签兼容，但不再作为入库 CLI 入口。
 
 ## 2026-11-30 ingested eval parquet 全量补标点
 

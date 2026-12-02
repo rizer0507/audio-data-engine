@@ -21,7 +21,6 @@ from audio_engine.core.audio_scene import (
     SCENE_SHENPI_INTERVIEW,
     SCENE_SHENPI_OUTBOUND,
     VAD_SHENPI_SCENES,
-    requires_reingest_for_shenpi,
     scene_from_sample_labels,
 )
 from audio_engine.core.fsmn_vad.clip import clip_pcm16le, ms_to_sample
@@ -67,6 +66,11 @@ def profile_fingerprint(profiles: dict[str, Any]) -> str:
 
 
 def _select_shenpi_parents(samples: list[Sample]) -> tuple[list[Sample], dict[str, int]]:
+    """Select parents for approval HTTP VAD.
+
+    Missing ``labels.audio_scene`` keeps the sample (pipeline YAML is the gate).
+    Explicit non-approval scenes are skipped when present.
+    """
     selected: list[Sample] = []
     stats = {
         "input": len(samples),
@@ -75,14 +79,11 @@ def _select_shenpi_parents(samples: list[Sample]) -> tuple[list[Sample], dict[st
         "unknown_scene": 0,
         "missing_scene": 0,
     }
-    blocked: list[str] = []
     for sample in samples:
-        if requires_reingest_for_shenpi(sample.id, sample.labels):
-            blocked.append(sample.id)
-            continue
         scene = scene_from_sample_labels(sample.labels)
         if scene is None:
             stats["missing_scene"] += 1
+            selected.append(sample)
             continue
         if scene in VAD_SHENPI_SCENES:
             selected.append(sample)
@@ -91,15 +92,32 @@ def _select_shenpi_parents(samples: list[Sample]) -> tuple[list[Sample], dict[st
             stats["unknown_scene"] += 1
         else:
             stats["other_scene"] += 1
-    if blocked:
-        preview = ", ".join(blocked[:5])
-        more = "" if len(blocked) <= 5 else f" (+{len(blocked) - 5} more)"
-        raise ValueError(
-            "audio.shenpi_vad_segment: approval parents lack labels.audio_scene and must be "
-            f"re-ingested before either VAD branch: {preview}{more}"
-        )
     stats["selected"] = len(selected)
     return selected, stats
+
+
+def _resolve_shenpi_scene(sample: Sample, profiles: dict[str, Any]) -> str:
+    """Prefer labels.audio_scene; else infer interview/outbound from sample_rate."""
+    scene = scene_from_sample_labels(sample.labels)
+    if scene in profiles:
+        return str(scene)
+    rate = sample.sample_rate
+    if rate is None:
+        rate = sample.labels.get("source_sample_rate") or sample.quality.get(
+            "ingest_product_sample_rate"
+        )
+    try:
+        rate_i = int(rate) if rate is not None else None
+    except (TypeError, ValueError):
+        rate_i = None
+    if rate_i == 8000 and SCENE_SHENPI_INTERVIEW in profiles:
+        return SCENE_SHENPI_INTERVIEW
+    if rate_i == 16000 and SCENE_SHENPI_OUTBOUND in profiles:
+        return SCENE_SHENPI_OUTBOUND
+    raise ValueError(
+        f"cannot resolve shenpi VAD profile for {sample.id}: "
+        f"scene={scene!r} sample_rate={rate_i!r}"
+    )
 
 
 def _validate_timestamps(raw: Any) -> list[tuple[int, int]]:
@@ -262,9 +280,9 @@ class ShenpiVadSegmentOperator(ManifestOperator):
             logger.info("audio.shenpi_vad_segment: no approval parents selected; empty segments")
             return []
 
-        input_key = str(params.get("input_audio_key", "resampled_16k"))
+        input_key = str(params.get("input_audio_key", "ingested"))
         raw_key = str(params.get("raw_audio_key", "raw"))
-        output_key = str(params.get("output_audio_key", "resampled_16k"))
+        output_key = str(params.get("output_audio_key", "ingested"))
         channel_index = int(params.get("channel_index", 0))
         processing_version = str(
             params.get("vad_processing_version") or SHENPI_VAD_PROCESSING_VERSION
@@ -404,9 +422,7 @@ class ShenpiVadSegmentOperator(ManifestOperator):
         with summary_lock:
             summary["sources"] += 1
         source_audio_id = parent_source_audio_id(sample)
-        scene = scene_from_sample_labels(sample.labels)
-        if scene not in profiles:
-            raise ValueError(f"no HTTP profile for scene={scene!r} id={sample.id}")
+        scene = _resolve_shenpi_scene(sample, profiles)
         profile = profiles[scene]
         expected_sr = int(profile["source_sample_rate"])
         vad_config = dict(profile.get("vad_config") or {})

@@ -39,7 +39,7 @@ pipeline:
     operator: augmentation.tempo
     params:
       speed_factor: 1.2
-      input_audio_key: resampled_16k
+      input_audio_key: ingested
       output_audio_key: aug_speed
       backend: ffmpeg_atempo
       preserve_pitch: true

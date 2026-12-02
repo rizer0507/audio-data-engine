@@ -50,7 +50,7 @@ pipeline:
   - name: kimi_duration_pad
     operator: audio.kimi_duration_pad
     params:
-      input_audio_key: resampled_16k
+      input_audio_key: ingested
       output_audio_key: kimi_padded_16k
 
   - name: kimi_asr

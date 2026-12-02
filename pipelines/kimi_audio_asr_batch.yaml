@@ -47,7 +47,7 @@ pipeline:
   - name: kimi_audio_asr
     operator: asr.kimi_audio_batch
     params:
-      input_audio_key: resampled_16k
+      input_audio_key: ingested
       config_path: configs/asr/kimi_audio.yaml
 
   - name: release_after_kimi_audio

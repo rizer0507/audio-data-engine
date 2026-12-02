@@ -38,12 +38,7 @@ from audio_engine.core.sharded_run import (
     run_sharded_pipeline,
     run_staged_pipelines,
 )
-from audio_engine.core.audio_scene import (
-    FORCE_SCENE_NAMES,
-    FORCE_SCENE_PRODUCT_AUDIO_KEY,
-    FORCE_SCENE_PRODUCT_RATE,
-    parse_force_scene,
-)
+from audio_engine.core.ingest_audio_params import validate_ingest_cli_rates
 from audio_engine.core.source_naming import (
     apply_eval_name_to_single_pipeline,
     apply_source_name_to_single_pipeline,
@@ -219,50 +214,73 @@ def _apply_pipeline_config(cfg: PipelineConfig, config_file: Path) -> None:
         )
 
 
-def _apply_audio_scene_force(cfg: PipelineConfig, audio_scene: str) -> None:
-    """Inject force_scene and scene-specific product rate/audio key (one value per run).
+def _pipeline_needs_ingest_audio_params(cfg: PipelineConfig) -> bool:
+    ops = {str(step.operator) for step in cfg.steps}
+    return "ingest.validate_batch_audio" in ops or "ingest.publish_ingested" in ops
 
-    For ``cuishou``, also retarget ``pcm_to_wav`` / ``resample`` to 8 kHz and
-    ``resampled_8k``, and point ``quality.probe`` at that key. Other forced
-    scenes keep YAML defaults (16 kHz / ``resampled_16k``).
-    """
-    try:
-        scene = parse_force_scene(audio_scene)
-    except ValueError as exc:
-        raise typer.BadParameter(str(exc)) from exc
-    if scene is None:
-        raise typer.BadParameter("--audio-scene is empty")
-    targets = [
-        step for step in cfg.steps if str(step.operator) == "ingest.resolve_audio_scene"
-    ]
-    if not targets:
+
+def _apply_ingest_audio_params(
+    cfg: PipelineConfig,
+    *,
+    source_dir: Path | None,
+    pcm_sample_rate: int | None,
+    resample: str | None,
+    target_sample_rate: int | None,
+) -> dict[str, Any]:
+    """Inject explicit PCM wrap / resample flags into audio_ingest steps."""
+    if not _pipeline_needs_ingest_audio_params(cfg):
         raise typer.BadParameter(
-            "--audio-scene requires a pipeline with ingest.resolve_audio_scene "
-            f"(allowed: {', '.join(sorted(FORCE_SCENE_NAMES))})"
+            "--resample / --pcm-sample-rate / --target-sample-rate require "
+            "pipelines/audio_ingest.yaml (ingest.validate_batch_audio / publish_ingested)"
         )
-    for step in targets:
-        step.params = {**(step.params or {}), "force_scene": scene}
+    try:
+        resolved = validate_ingest_cli_rates(
+            source_dir=source_dir,
+            pcm_sample_rate=pcm_sample_rate,
+            resample=resample,
+            target_sample_rate=target_sample_rate,
+        )
+    except (ValueError, NotADirectoryError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
 
-    product_rate = FORCE_SCENE_PRODUCT_RATE.get(scene)
-    product_key = FORCE_SCENE_PRODUCT_AUDIO_KEY.get(scene)
-    if product_rate is None or product_key is None:
-        return
+    do_resample = bool(resolved["resample"])
+    pcm_rate = resolved["pcm_sample_rate"]
+    target_rate = resolved["target_sample_rate"]
+    product_key = resolved["resampled_output_key"]
 
+    kept_steps: list[PipelineStep] = []
     for step in cfg.steps:
         op = str(step.operator)
+        if op == "audio.pcm_to_wav" and do_resample:
+            # Prefer direct PCM/WAV resample; skip same-rate wrap when resampling.
+            continue
+        if op == "audio.resample" and not do_resample:
+            continue
         params = dict(step.params or {})
-        if op == "audio.pcm_to_wav":
-            params["sample_rate"] = int(product_rate)
-            # Headerless fallback aligns with forced scene source rate.
-            params["source_sample_rate"] = int(product_rate)
-            step.params = params
+        if op == "ingest.validate_batch_audio":
+            params["resample"] = do_resample
+            params["pcm_sample_rate"] = pcm_rate
+            params["target_sample_rate"] = target_rate
+        elif op == "audio.pcm_to_wav":
+            if pcm_rate is not None:
+                params["source_sample_rate"] = int(pcm_rate)
+                params["sample_rate"] = int(pcm_rate)
         elif op == "audio.resample":
-            params["sample_rate"] = int(product_rate)
-            params["output_audio_key"] = product_key
-            step.params = params
+            params["sample_rate"] = int(target_rate)
+            params["output_audio_key"] = str(product_key)
+            params["input_audio_key"] = "raw"
+            if pcm_rate is not None:
+                params["headerless_sample_rate"] = int(pcm_rate)
+                params["source_sample_rate"] = int(pcm_rate)
+        elif op == "ingest.publish_ingested":
+            if product_key is not None:
+                params["resampled_output_key"] = str(product_key)
         elif op == "quality.probe":
-            params["input_audio_key"] = product_key
-            step.params = params
+            params["input_audio_key"] = "ingested"
+        step.params = params
+        kept_steps.append(step)
+    cfg.steps = kept_steps
+    return resolved
 
 
 def _apply_warehouse_source_overrides(cfg: PipelineConfig, overrides: dict) -> None:
@@ -658,13 +676,29 @@ def pipeline_run(
         "--source-dir",
         help="Raw audio directory (required with --source-name for data-cleaning pipelines)",
     ),
-    audio_scene: Optional[str] = typer.Option(
+    resample: Optional[str] = typer.Option(
         None,
-        "--audio-scene",
+        "--resample",
         help=(
-            "Force one ingest scene for the whole source-dir "
-            f"({', '.join(sorted(FORCE_SCENE_NAMES))}). "
-            "Omitting keeps filename auto-routing. Not repeatable."
+            "For audio_ingest: required true|false. When true, resample WAV/PCM to "
+            "--target-sample-rate and write resampled_8k|resampled_16k; when false, "
+            "skip resample (PCM wrap only / WAV keep header rate). Delivery key is "
+            "always audio.ingested."
+        ),
+    ),
+    pcm_sample_rate: Optional[int] = typer.Option(
+        None,
+        "--pcm-sample-rate",
+        help=(
+            "For audio_ingest: headerless .pcm/.raw interpretation rate. Required when "
+            "source-dir contains any .pcm/.raw; ignored for pure WAV batches."
+        ),
+    ),
+    target_sample_rate: Optional[int] = typer.Option(
+        None,
+        "--target-sample-rate",
+        help=(
+            "For audio_ingest: required when --resample true. Allowed: 8000 or 16000."
         ),
     ),
     join_manifest: Optional[list[str]] = typer.Option(
@@ -804,11 +838,6 @@ def pipeline_run(
         raise typer.BadParameter("--asr-run requires --source-name or --eval-name")
     if aggregate_base is not None and source_name is None:
         raise typer.BadParameter("--aggregate-base requires --source-name")
-    if audio_scene is not None:
-        try:
-            parse_force_scene(audio_scene)
-        except ValueError as exc:
-            raise typer.BadParameter(str(exc)) from exc
     if aggregate_base is not None and eval_name is not None:
         raise typer.BadParameter(
             "--aggregate-base is for multi_asr_aggregate / classify_external_gold; "
@@ -824,10 +853,10 @@ def pipeline_run(
     )
 
     if is_production_pipeline(config_path.resolve()):
-        if audio_scene is not None:
+        if resample is not None or pcm_sample_rate is not None or target_sample_rate is not None:
             raise typer.BadParameter(
-                "production pipeline does not support --audio-scene yet; "
-                "run pipelines/audio_ingest.yaml with --audio-scene instead"
+                "production pipeline does not support --resample / --pcm-sample-rate / "
+                "--target-sample-rate yet; run pipelines/audio_ingest.yaml instead"
             )
         if source_name is None:
             raise typer.BadParameter(
@@ -889,10 +918,10 @@ def pipeline_run(
                 "staged pipelines do not use --source-dir; pass --source-name only "
                 "(input is cleaned_<name>.parquet/.jsonl)"
             )
-        if audio_scene is not None:
+        if resample is not None or pcm_sample_rate is not None or target_sample_rate is not None:
             raise typer.BadParameter(
-                "staged pipelines do not support --audio-scene; "
-                "run pipelines/audio_ingest.yaml as a single pipeline instead"
+                "staged pipelines do not support --resample / --pcm-sample-rate / "
+                "--target-sample-rate; run pipelines/audio_ingest.yaml instead"
             )
         if join_manifest:
             raise typer.BadParameter(
@@ -950,9 +979,30 @@ def pipeline_run(
     cfg.execution_override = _execution_override(workers, executor, max_in_flight, checkpoint_every)
     cfg.resume = resume or cfg.resume
 
-    if audio_scene is not None:
-        _apply_audio_scene_force(cfg, audio_scene)
-        console.print(f"  Audio scene: [cyan]{parse_force_scene(audio_scene)}[/cyan] (forced)")
+    if _pipeline_needs_ingest_audio_params(cfg):
+        try:
+            ingest_rates = _apply_ingest_audio_params(
+                cfg,
+                source_dir=source_dir,
+                pcm_sample_rate=pcm_sample_rate,
+                resample=resample,
+                target_sample_rate=target_sample_rate,
+            )
+        except typer.BadParameter:
+            raise
+        stats = ingest_rates.get("stats") or {}
+        console.print(
+            "  Ingest rates: resample="
+            f"[cyan]{ingest_rates['resample']}[/cyan] "
+            f"pcm_sample_rate=[cyan]{ingest_rates['pcm_sample_rate'] or '-'}[/cyan] "
+            f"target_sample_rate=[cyan]{ingest_rates['target_sample_rate'] or '-'}[/cyan] "
+            f"(pcm={stats.get('pcm_count', 0)} wav={stats.get('wav_count', 0)})"
+        )
+    elif resample is not None or pcm_sample_rate is not None or target_sample_rate is not None:
+        raise typer.BadParameter(
+            "--resample / --pcm-sample-rate / --target-sample-rate only apply to "
+            "pipelines/audio_ingest.yaml"
+        )
 
     cli_joins: list[dict] | None = None
     if join_manifest:

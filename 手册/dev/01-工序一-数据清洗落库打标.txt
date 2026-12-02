@@ -35,14 +35,18 @@ export QWEN_ASR_API_KEY=dummy
 export GLM_ASR_API_BASE=http://127.0.0.1:5570
 
 # ---------- 1) 入库（单独产生 ingested_$BATCH.parquet）----------
-# 统一场景识别 + 父源登记 + 16k mono 规范化 → datasets/stage1/ingested/ingested_$BATCH.parquet
-# 推荐：目录只放一种规格，并用 --audio-scene 强制整批场景/源采样率（单值，不可重复）：
-#   fenshen(16k) | cuishou(8k，暂不接 VAD) | shenpi_interview(8k) | shenpi_outbound(16k)
-# 省略 --audio-scene 时仍按文件名自动识别（可混放）；展开列为 label_audio_scene
-# 历史错误审批入库须换新批次名从原始 PCM 重跑本步，不能只改标签
-# export AUDIO_SCENE=cuishou   # 或 fenshen / shenpi_interview / shenpi_outbound
+# 父源登记 + 显式封装/重采样 → datasets/stage1/ingested/ingested_$BATCH.parquet
+# 交付键始终 audio.ingested；操作痕迹：pcm_wav（封装）/ resampled_8k|16k（重采样）
+# --resample 必填 true|false；目录含 .pcm/.raw 时必填 --pcm-sample-rate
+# --resample true 时必填 --target-sample-rate（8000|16000）
+# export PCM_SR=8000          # 有裸 PCM 时
+# export RESAMPLE=false       # 或 true
+# export TARGET_SR=16000      # 仅 RESAMPLE=true 时
 audio-data pipeline run pipelines/audio_ingest.yaml \
-  --source-name "$BATCH" --source-dir "$SOURCE_DIR" --audio-scene "${AUDIO_SCENE:?set fenshen|cuishou|shenpi_interview|shenpi_outbound}"
+  --source-name "$BATCH" --source-dir "$SOURCE_DIR" \
+  --resample "${RESAMPLE:?set true|false}" \
+  ${PCM_SR:+--pcm-sample-rate "$PCM_SR"} \
+  ${TARGET_SR:+--target-sample-rate "$TARGET_SR"}
 
 # ---------- 2a) 分身 VAD（FSMN v9；只处理 fenshen / 历史兼容缺标记分身）----------
 # 输入 ingested_$BATCH.parquet → 输出 datasets/stage1/segments/segments_$BATCH.parquet

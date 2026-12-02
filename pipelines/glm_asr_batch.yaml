@@ -53,7 +53,7 @@ pipeline:
   - name: glm_asr
     operator: asr.glm_batch
     params:
-      input_audio_key: resampled_16k
+      input_audio_key: ingested
       config_path: configs/asr/glm.yaml
 
   - name: normalize_transcripts

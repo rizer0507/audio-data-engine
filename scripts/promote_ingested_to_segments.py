@@ -6,7 +6,7 @@
 ``datasets/stage1/segments/<BATCH>/segments_<BATCH>.parquet``。
 
 行为：
-- 保留 ``sample.id`` 与 ``audio.resampled_16k``（不复制 / 重切 wav）
+- 保留 ``sample.id`` 与 ``audio.ingested``（不复制 / 重切 wav；旧数据可回退 resampled_16k）
 - ``labels.source_audio_id = sample.id``
 - ``labels.is_vad_segment = True``
 - ``labels.vad_processing_version = presegmented_passthrough/v1``
@@ -66,9 +66,10 @@ def _promote_sample(sample: Sample) -> Sample:
     audio = out.audio if isinstance(out.audio, dict) else {}
     if not isinstance(out.audio, dict):
         raise ValueError(f"sample {out.id}: audio must be object, got {type(out.audio)}")
-    resampled = str(audio.get("resampled_16k") or "").strip()
-    if not resampled:
-        raise ValueError(f"sample {out.id}: missing audio.resampled_16k")
+    playable = str(audio.get("ingested") or audio.get("resampled_16k") or "").strip()
+    if not playable:
+        raise ValueError(f"sample {out.id}: missing audio.ingested (and no resampled_16k fallback)")
+    audio["ingested"] = playable
 
     labels = dict(out.labels) if isinstance(out.labels, dict) else {}
     existing_parent = labels.get("source_audio_id")
@@ -96,9 +97,9 @@ def _promote_sample(sample: Sample) -> Sample:
             "note": "ingested pre-segmented wav promoted to segments_* path; no FSMN cut",
             "vad_processing_version": PASS_THROUGH_VERSION,
         },
-        input_key="resampled_16k",
-        output_key="resampled_16k",
-        output_path=resampled,
+        input_key="ingested",
+        output_key="ingested",
+        output_path=playable,
     )
     return out
 

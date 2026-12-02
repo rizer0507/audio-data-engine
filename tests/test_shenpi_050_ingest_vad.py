@@ -57,14 +57,20 @@ def test_int16_resample_no_mass_clipping(tmp_path: Path):
         source_path=str(pcm_path),
         sha256="a" * 64,
         audio={"raw": str(pcm_path)},
-        labels={"audio_scene": SCENE_SHENPI_INTERVIEW, "source_sample_rate": 8000},
+        labels={"source_sample_rate": 8000},
     )
-    op = OperatorRegistry.get("audio.pcm_to_wav")
+    op = OperatorRegistry.get("audio.resample")
     result = op.process(
         sample,
-        _cfg(tmp_path, sample_rate=16000, source_sample_rate=16000, input_audio_key="raw", output_audio_key="pcm_wav"),
+        _cfg(
+            tmp_path,
+            sample_rate=16000,
+            headerless_sample_rate=8000,
+            input_audio_key="raw",
+            output_audio_key="resampled_16k",
+        ),
     )
-    out = Path(result.sample.audio["pcm_wav"])
+    out = Path(result.sample.audio["resampled_16k"])
     data, sr = sf.read(str(out), dtype="int16")
     assert sr == 16000
     assert len(data) == pytest.approx(16000, abs=2)
@@ -264,7 +270,11 @@ def test_shenpi_vad_http_stub_and_scene_select(tmp_path: Path):
                 sample_rate=16000,
                 channels=1,
                 duration=1.0,
-                audio={"raw": str(path), "resampled_16k": str(wav_path)},
+                audio={
+                    "raw": str(path),
+                    "ingested": str(wav_path),
+                    "resampled_16k": str(wav_path),
+                },
                 labels={
                     "audio_scene": scene,
                     "source_sample_rate": sr,
@@ -309,8 +319,10 @@ def test_shenpi_vad_http_stub_and_scene_select(tmp_path: Path):
             SCENE_SHENPI_OUTBOUND,
         }
         parent = next(p for p in parents if p.id == seg.labels["source_audio_id"])
-        parent_pcm, _, _ = read_pcm16le_mono(Path(parent.audio["resampled_16k"]))
-        data, sr = sf.read(seg.audio["resampled_16k"], dtype="int16")
+        parent_key = "ingested" if "ingested" in parent.audio else "resampled_16k"
+        seg_key = "ingested" if "ingested" in seg.audio else "resampled_16k"
+        parent_pcm, _, _ = read_pcm16le_mono(Path(parent.audio[parent_key]))
+        data, sr = sf.read(seg.audio[seg_key], dtype="int16")
         assert sr == 16000
         assert data.tobytes() == parent_pcm[4000 * 2 : 12000 * 2]
 
@@ -360,35 +372,49 @@ def test_profiles_yaml_matches_requirement():
     assert data["shenpi_outbound"]["vad_config"]["min_speech_frame"] == 13
 
 
-def test_unmarked_shenpi_blocked_on_both_branches(tmp_path: Path):
+def test_unmarked_parents_selected_when_scene_missing(tmp_path: Path):
+    """Pipeline YAML is the gate; missing labels.audio_scene no longer hard-blocks."""
+    pcm_path = tmp_path / "parent.pcm"
+    wav = tmp_path / "parent.wav"
+    pcm = _sine_int16(16000)
+    _write_pcm(pcm_path, pcm)
+    sf.write(str(wav), pcm, 16000, subtype="PCM_16")
     sample = Sample(
         id="shenpi_ai-a-V1",
-        source_path="x.pcm",
-        sha256="b" * 64,
-        audio={"raw": "x.pcm", "resampled_16k": "x.wav"},
+        source_path=str(pcm_path),
+        sha256=file_sha256(pcm_path),
+        sample_rate=16000,
+        audio={"raw": str(pcm_path), "ingested": str(wav)},
         labels={},
     )
     fsmn = OperatorRegistry.get("audio.fsmn_vad_segment")
-    with pytest.raises(ValueError, match="re-ingested"):
-        fsmn.run(
-            [sample],
-            OperatorConfig(
-                params={"mock": True, "source_workers": 1},
-                output_dir=tmp_path / "o",
-                cache_dir=tmp_path / "c",
-                run_dir=tmp_path / "r",
-                mock=True,
-            ),
-        )
+    twin_segments = fsmn.run(
+        [sample],
+        OperatorConfig(
+            params={"mock": True, "mock_intervals": [[100, 400]], "source_workers": 1},
+            output_dir=tmp_path / "o",
+            cache_dir=tmp_path / "c",
+            run_dir=tmp_path / "r",
+            mock=True,
+        ),
+    )
+    assert twin_segments
+    assert all(s.labels["source_audio_id"] == sample.id for s in twin_segments)
+
     shenpi = OperatorRegistry.get("audio.shenpi_vad_segment")
-    with pytest.raises(ValueError, match="re-ingested"):
-        shenpi.run(
-            [sample],
-            OperatorConfig(
-                params={"mock": True, "source_workers": 1, "profiles_path": "configs/vad/shenpi_vad_profiles.yaml"},
-                output_dir=tmp_path / "o2",
-                cache_dir=tmp_path / "c2",
-                run_dir=tmp_path / "r2",
-                mock=True,
-            ),
-        )
+    shenpi_segments = shenpi.run(
+        [sample],
+        OperatorConfig(
+            params={
+                "mock": True,
+                "source_workers": 1,
+                "profiles_path": "configs/vad/shenpi_vad_profiles.yaml",
+            },
+            output_dir=tmp_path / "o2",
+            cache_dir=tmp_path / "c2",
+            run_dir=tmp_path / "r2",
+            mock=True,
+        ),
+    )
+    assert shenpi_segments
+    assert all(s.labels["source_audio_id"] == sample.id for s in shenpi_segments)

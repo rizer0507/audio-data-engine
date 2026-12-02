@@ -28,7 +28,7 @@ pipeline:
   - name: sophon_asr
     operator: asr.qwen_batch
     params:
-      input_audio_key: resampled_16k
+      input_audio_key: ingested
       config_path: null  # Sophon 独立配置，关闭共享 Qwen YAML 的继承
       chat_format: sophon  # HTTP /v1/chat/completions，非流式，只请求文本
       language: zh  # 指定中文

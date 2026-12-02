@@ -36,7 +36,7 @@ pipeline:
   - name: doubao_asr
     operator: asr.doubao_batch
     params:
-      input_audio_key: resampled_16k
+      input_audio_key: ingested
       transcript_key: doubao
       config_path: configs/asr/doubao.yaml
       concurrency: 16

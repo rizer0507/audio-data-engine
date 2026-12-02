@@ -39,7 +39,7 @@ pipeline:
     operator: quality.dnsmos
     params:
       config_path: configs/quality/dnsmos_p835.yaml
-      input_audio_key: resampled_16k
+      input_audio_key: ingested
       # 每工作线程独立会话；禁止未验证的类级单例跨线程共享可变状态
       session_mode: thread_local
       # 保留 4 分片 × 4 worker；ONNX 内部线程预算见上述 config_path 的 runtime。

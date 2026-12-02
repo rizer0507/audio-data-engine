@@ -1,14 +1,17 @@
-# 045 / 050：音频入库（统一场景识别 + 父源登记 + 默认 16k mono ch0 规范化）
-# 与 VAD 切分拆开；产物为父源 Manifest，不是片段。
-# 默认可按文件名混放 fenshen / cuishou / 审批面谈(8k) / 审批外呼(16k)；
-# YAML 默认产物仍是 16 kHz → audio.resampled_16k。
-# 目录单一规格时用 --audio-scene 强制整批（fenshen|cuishou|shenpi_interview|shenpi_outbound）。
-# 特例：--audio-scene cuishou 时 CLI 会把 pcm_to_wav/resample 目标率改为 8000，
-# 产物键改为 audio.resampled_8k，probe 也读该键（源与产物均为 8 kHz）。
+# 音频入库：父源登记 + 显式封装率 / 重采样开关 → audio.ingested
+# 产物为父源 Manifest，不是 VAD 片段。
 #
 #   audio-data pipeline run pipelines/audio_ingest.yaml \
-#     --source-name "$BATCH" --source-dir /path/to/raw --audio-scene cuishou
-#   → datasets/stage1/ingested/ingested_<BATCH>.parquet
+#     --source-name "$BATCH" --source-dir /path/to/raw \
+#     --resample false --pcm-sample-rate 8000
+#   # 或重采样到 16 kHz：
+#   #   --resample true --target-sample-rate 16000 [--pcm-sample-rate 8000]
+#
+# CLI 必填 --resample；目录含 .pcm/.raw 时必填 --pcm-sample-rate。
+# --resample true 时必填 --target-sample-rate（8000|16000），并跳过 pcm_to_wav，
+# 由 audio.resample 直接处理 WAV/PCM；false 时移除 resample 步。
+# 操作痕迹键：pcm_wav（封装）/ resampled_8k|resampled_16k（重采样）。
+# 下游只认 audio.ingested。
 
 name: audio_ingest
 
@@ -36,8 +39,8 @@ pipeline:
   - name: ingest
     operator: ingest.scan
 
-  - name: resolve_audio_scene
-    operator: ingest.resolve_audio_scene
+  - name: validate_batch_audio
+    operator: ingest.validate_batch_audio
     params:
       drop_rejected: true
 
@@ -46,9 +49,7 @@ pipeline:
     execution:
       workers: 32
     params:
-      sample_rate: 16000
-      # Fallback only; per-sample labels.source_sample_rate from resolve_audio_scene wins.
-      source_sample_rate: 16000
+      # CLI injects source_sample_rate from --pcm-sample-rate when PCM present.
       channels: 1
       input_audio_key: raw
       output_audio_key: pcm_wav
@@ -58,9 +59,12 @@ pipeline:
     execution:
       workers: 32
     params:
-      sample_rate: 16000
-      input_audio_key: pcm_wav
+      # CLI injects sample_rate / output_audio_key / headerless_sample_rate.
+      input_audio_key: raw
       output_audio_key: resampled_16k
+
+  - name: publish_ingested
+    operator: ingest.publish_ingested
 
   - name: normalize_report
     operator: audio.normalize_report
@@ -70,7 +74,7 @@ pipeline:
     execution:
       workers: 48
     params:
-      input_audio_key: resampled_16k
+      input_audio_key: ingested
 
   - name: audio_pass
     operator: quality.filter

@@ -90,11 +90,20 @@ def _as_bool(value: Any) -> bool | None:
 
 def _resampled_path(row: dict[str, Any]) -> str:
     audio = _parse_obj(row.get("audio"))
-    path = _cell(audio.get("resampled_16k"))
-    if path:
-        return path
-    # rare flat column
-    return _cell(row.get("audio.resampled_16k"))
+    for key in ("ingested", "resampled_16k", "resampled_8k", "pcm_wav"):
+        path = _cell(audio.get(key))
+        if path:
+            return path
+    for flat in (
+        "audio.ingested",
+        "audio.resampled_16k",
+        "audio.resampled_8k",
+        "audio.pcm_wav",
+    ):
+        path = _cell(row.get(flat))
+        if path:
+            return path
+    return ""
 
 
 def _source_audio_id(row: dict[str, Any], labels: dict[str, Any]) -> str:
@@ -124,7 +133,7 @@ def convert_row(row: dict[str, Any], *, batch: str | None) -> dict[str, Any]:
     audio = _parse_obj(out.get("audio"))
     wav = _resampled_path(out)
     if not wav:
-        raise ValueError(f"{sample_id}: missing audio.resampled_16k")
+        raise ValueError(f"{sample_id}: missing audio.ingested (and no legacy resampled_*/pcm_wav)")
 
     parent_id = _source_audio_id(out, labels)
     is_segment = _is_vad_segment(out, labels)
@@ -152,6 +161,9 @@ def convert_row(row: dict[str, Any], *, batch: str | None) -> dict[str, Any]:
         if "label_source_audio_id" in out and not _cell(out.get("label_source_audio_id")):
             out["label_source_audio_id"] = brid
 
+    if audio.get("ingested") != wav:
+        audio["ingested"] = wav
+    # Keep legacy key for older label-master importers that still look up resampled_16k.
     if audio.get("resampled_16k") != wav:
         audio["resampled_16k"] = wav
     out["audio"] = json.dumps(audio, ensure_ascii=False)

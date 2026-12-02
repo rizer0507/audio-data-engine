@@ -1,6 +1,7 @@
 # 050：审批 HTTP VAD 切分（独立流水线）
-# 输入：与分身相同的父源 ingested_*（含 labels.audio_scene）
-# 输出：默认 segments_<batch>-shenpi；只处理 shenpi_interview / shenpi_outbound
+# 输入：与分身相同的父源 ingested_*（含 audio.ingested）
+# 输出：默认 segments_<batch>-shenpi
+# 无 labels.audio_scene 时整批按本 YAML 处理；profile 优先场景标签，否则按 ingested 采样率推断
 #
 #   export SHENPI_VAD_API_BASE='http://your-vad-host:8090'
 #   audio-data pipeline run pipelines/vad_segment_shenpi_batch.yaml \
@@ -37,9 +38,9 @@ pipeline:
   - name: shenpi_vad_segment
     operator: audio.shenpi_vad_segment
     params:
-      input_audio_key: resampled_16k
+      input_audio_key: ingested
       raw_audio_key: raw
-      output_audio_key: resampled_16k
+      output_audio_key: ingested
       channel_index: 0
       profiles_path: configs/vad/shenpi_vad_profiles.yaml
       source_results_dir: vad_source_results

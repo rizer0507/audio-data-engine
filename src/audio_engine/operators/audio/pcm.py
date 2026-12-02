@@ -15,7 +15,6 @@ from audio_engine.core.audio_normalize import (
     NormalizeMeta,
     format_rate_alert,
     is_non_target_rate,
-    pcm_array_to_float32,
     resolve_headerless_rate,
     take_channel_0,
     validate_headerless_pcm_bytes,
@@ -24,7 +23,6 @@ from audio_engine.core.audio_normalize import (
 from audio_engine.core.operator import BaseOperator, OperatorConfig
 from audio_engine.core.registry import register_operator
 from audio_engine.core.sample import Sample
-from audio_engine.operators.audio.resample import DEFAULT_SAMPLE_RATE, resample_audio
 
 # Already a container format — probe the header instead of assuming a rate.
 _CONTAINER_EXTS = {".wav", ".flac", ".ogg", ".mp3", ".m4a"}
@@ -32,8 +30,8 @@ _PCM_EXTS = {".pcm", ".raw"}
 _RIFF_MAGIC = b"RIFF"
 _WAVE_MAGIC = b"WAVE"
 
-# Isolate new normalize recipe from historical wrong 16 kHz / clipped WAVs.
-_PCM_TO_WAV_SUBDIR = "pcm_to_wav_v2"
+# Isolate wrap recipe from historical auto-16k convert WAVs.
+_PCM_TO_WAV_SUBDIR = "pcm_to_wav_v3"
 
 
 def looks_like_wav(path: Path) -> bool:
@@ -58,23 +56,21 @@ def _append_run_alert(config: OperatorConfig, record: dict[str, Any]) -> None:
 
 @register_operator
 class PcmToWavOperator(BaseOperator):
-    """Normalize to 16 kHz mono PCM16 WAV (channel 0 only).
+    """Wrap headerless PCM to mono PCM16 WAV at the declared source rate.
 
-    ``sample_rate`` is the *output* target (default 16 kHz). Headered files are
-    probed for real rate/channels. Headerless ``.pcm`` / ``.raw`` use per-sample
-    ``labels.source_sample_rate`` (scene routing), then YAML ``source_sample_rate``,
-    then the 16 kHz default. Multi-channel headerless must be explicitly declared
-    then de-interleaved — never interpreted as packed mono.
+    Container WAV/FLAC/etc. samples are skipped (no ``pcm_wav`` key). This
+    operator does **not** resample to a different target rate; use
+    ``audio.resample`` when ``--resample true``.
     """
 
     name = "pcm_to_wav"
-    version = "1.4.0"
+    version = "2.0.0"
     category = "audio"
 
     def compute_cache_key(self, sample: Sample, config: OperatorConfig) -> str:
         effective_sr, _ = resolve_headerless_rate(
             config.params,
-            default_sr=DEFAULT_SAMPLE_RATE,
+            default_sr=TARGET_SR,
             labels=sample.labels,
         )
         payload = {
@@ -83,7 +79,6 @@ class PcmToWavOperator(BaseOperator):
             "operator": self.full_name,
             "version": self.version,
             "params": config.params,
-            "audio_scene": sample.labels.get("audio_scene"),
             "effective_source_sample_rate": effective_sr,
             "recipe": _PCM_TO_WAV_SUBDIR,
         }
@@ -92,70 +87,56 @@ class PcmToWavOperator(BaseOperator):
 
     def _execute(self, sample: Sample, config: OperatorConfig) -> dict[str, Any]:
         input_key = config.params.get("input_audio_key", "raw")
-        output_key = config.params.get("output_audio_key", "pcm_to_wav")
-        target_sr = int(config.params.get("sample_rate", DEFAULT_SAMPLE_RATE or TARGET_SR))
+        output_key = config.params.get("output_audio_key", "pcm_wav")
         declared_channels = int(config.params.get("channels", 1))
         dtype = config.params.get("dtype", "int16")
 
         input_path = Path(sample.audio_path(input_key))
         suffix = input_path.suffix.lower()
         headered = suffix in _CONTAINER_EXTS or looks_like_wav(input_path)
-        source_sr, rate_source, data, source_channels, channel_policy = self._load_mono(
-            input_path, suffix, config, sample, declared_channels, dtype
+
+        # Container inputs are not packaged here; downstream may resample or publish raw.
+        if headered and suffix not in _PCM_EXTS:
+            return {
+                "quality": {"pcm_to_wav": "skipped_container"},
+                "labels": {"pcm_converted": False},
+                "lineage_entry": {
+                    "operator": self.full_name,
+                    "version": self.version,
+                    "params": dict(config.params),
+                    "input_key": input_key,
+                    "output_key": input_key,
+                    "output_path": str(input_path.resolve()),
+                    "note": "container_skip",
+                },
+            }
+
+        if headered and suffix in _PCM_EXTS:
+            raise ValueError(
+                f"audio.pcm_to_wav: {input_path} has RIFF/WAVE header under PCM "
+                "extension; reject in validate_batch_audio before wrap"
+            )
+
+        if suffix not in _PCM_EXTS:
+            raise ValueError(
+                f"audio.pcm_to_wav: unsupported format '{suffix}' for {input_path}"
+            )
+
+        source_sr, rate_source, mono, source_channels, channel_policy = self._load_headerless(
+            input_path, config, sample, declared_channels, dtype
         )
-
-        mono = data
+        # Same-rate wrap only — never resample in this operator.
+        target_sr = source_sr
         duration_src = float(len(mono) / source_sr) if source_sr else float(sample.duration or 0)
-
-        if source_sr == target_sr and channel_policy == "mono_passthrough" and headered:
-            # True mono already at target — alias path (WAV/FLAC/etc.).
-            meta = NormalizeMeta(
-                source_sample_rate=source_sr,
-                target_sample_rate=target_sr,
-                source_channels=source_channels,
-                selected_channel=0,
-                channel_policy=channel_policy,
-                sample_rate_source=rate_source,
-                resampled=False,
-                duration_source_sec=duration_src,
-                duration_target_sec=duration_src,
-            )
-            return self._result(
-                sample,
-                config,
-                input_key,
-                output_key,
-                str(input_path.resolve()),
-                meta,
-                quality_status="passthrough",
-                pcm_converted=False,
-            )
-
-        if source_sr == target_sr:
-            to_write = mono
-            quality_status = "converted"
-            resampled = False
-        else:
-            # Resample in float amplitude domain to avoid int16-scale clipping on write.
-            to_write = resample_audio(pcm_array_to_float32(np.asanyarray(mono)), source_sr, target_sr)
-            quality_status = "resampled"
-            resampled = True
 
         output_path = derived_audio_path(config.output_dir, _PCM_TO_WAV_SUBDIR, sample)
         with atomic_path(output_path) as tmp:
-            arr = np.asanyarray(to_write)
-            if (
-                not resampled
-                and np.issubdtype(arr.dtype, np.integer)
-                and arr.dtype == np.int16
-            ):
-                # Same-rate headerless wrap: keep PCM16 payload byte-identical.
+            arr = np.asanyarray(mono)
+            if np.issubdtype(arr.dtype, np.integer) and arr.dtype == np.int16:
                 sf.write(str(tmp), arr, target_sr, subtype="PCM_16")
             else:
                 write_pcm16_wav(str(tmp), arr, target_sr)
 
-        n_frames = len(to_write) if getattr(to_write, "ndim", 1) == 1 else to_write.shape[0]
-        duration_tgt = n_frames / target_sr if target_sr else duration_src
         meta = NormalizeMeta(
             source_sample_rate=source_sr,
             target_sample_rate=target_sr,
@@ -163,9 +144,9 @@ class PcmToWavOperator(BaseOperator):
             selected_channel=0,
             channel_policy=channel_policy,
             sample_rate_source=rate_source,
-            resampled=resampled,
+            resampled=False,
             duration_source_sec=duration_src,
-            duration_target_sec=duration_tgt,
+            duration_target_sec=duration_src,
         )
         return self._result(
             sample,
@@ -174,34 +155,21 @@ class PcmToWavOperator(BaseOperator):
             output_key,
             str(output_path.resolve()),
             meta,
-            quality_status=quality_status,
-            pcm_converted=rate_source != "file_header",
+            quality_status="converted",
+            pcm_converted=True,
         )
 
-    def _load_mono(
+    def _load_headerless(
         self,
         input_path: Path,
-        suffix: str,
         config: OperatorConfig,
         sample: Sample,
         declared_channels: int,
         dtype: str,
     ) -> tuple[int, str, np.ndarray, int, str]:
-        """Return (source_sr, rate_source, mono_data, source_channels, channel_policy)."""
-        headered = suffix in _CONTAINER_EXTS or looks_like_wav(input_path)
-        if headered:
-            data, sr = sf.read(str(input_path), always_2d=True)
-            mono, source_channels, channel_policy = take_channel_0(data)
-            return int(sr), "file_header", mono, source_channels, channel_policy
-
-        if suffix not in _PCM_EXTS and not headered:
-            raise ValueError(
-                f"audio.pcm_to_wav: unsupported format '{suffix}' for {input_path}"
-            )
-
         source_sr, rate_source = resolve_headerless_rate(
             config.params,
-            default_sr=DEFAULT_SAMPLE_RATE,
+            default_sr=TARGET_SR,
             labels=sample.labels,
         )
         channels = max(1, int(declared_channels))
@@ -237,7 +205,6 @@ class PcmToWavOperator(BaseOperator):
                 source_channels=meta.source_channels,
                 selected_channel=meta.selected_channel,
             )
-            # Prominent console + log (user requirement: never silent for 8k / non-16k).
             print(msg, flush=True)
             logger.warning(msg)
             _append_run_alert(
@@ -254,7 +221,6 @@ class PcmToWavOperator(BaseOperator):
                     "resampled": meta.resampled,
                     "duration_source_sec": meta.duration_source_sec,
                     "duration_target_sec": meta.duration_target_sec,
-                    "audio_scene": sample.labels.get("audio_scene"),
                 },
             )
 
@@ -275,14 +241,6 @@ class PcmToWavOperator(BaseOperator):
             "pcm_converted": pcm_converted,
             **meta.as_labels(),
         }
-        # Preserve scene metadata already resolved upstream.
-        if "audio_scene" in sample.labels and "audio_scene" not in labels:
-            labels["audio_scene"] = sample.labels["audio_scene"]
-        if (
-            "audio_scene_rule_version" in sample.labels
-            and "audio_scene_rule_version" not in labels
-        ):
-            labels["audio_scene_rule_version"] = sample.labels["audio_scene_rule_version"]
         return {
             "audio": {output_key: output_path},
             "sample_rate": meta.target_sample_rate,

@@ -1,5 +1,5 @@
 # 045：FSMN VAD 切分（独立流水线）
-# 输入：父源 ingested_*（含 resampled_16k）
+# 输入：父源 ingested_*（含 audio.ingested）
 # 输出：片段 segments_*；源结果写在 runs/.../vad_source_results/
 #
 # 切分语义见 049：与分身 fenshen 完全对齐（取代 041/045 中冲突的 675ms/1s/EOF 丢弃）。
@@ -43,8 +43,8 @@ pipeline:
   - name: fsmn_vad_segment
     operator: audio.fsmn_vad_segment
     params:
-      input_audio_key: resampled_16k
-      output_audio_key: resampled_16k
+      input_audio_key: ingested
+      output_audio_key: ingested
       channel_index: 0
       packet_ms: 100
       send_end_result: true
