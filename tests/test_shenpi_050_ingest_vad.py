@@ -14,6 +14,7 @@ import yaml
 
 import audio_engine.operators  # noqa: F401
 from audio_engine.core.audio_scene import (
+    SCENE_CUISHOU,
     SCENE_FENSHEN,
     SCENE_SHENPI_INTERVIEW,
     SCENE_SHENPI_OUTBOUND,
@@ -120,6 +121,7 @@ def test_resolve_audio_scene_operator_mixed_and_rejects(tmp_path: Path):
     root.mkdir()
     cases = {
         "fenshen-276cc46a-bf3387be.pcm": (16000, SCENE_FENSHEN),
+        "cuishou-8954c68f-2ab22138.pcm": (8000, SCENE_CUISHOU),
         "shenpi_ai-c24b27s-V2610091.pcm": (8000, SCENE_SHENPI_INTERVIEW),
         "shepi_ai-7jsn7288-8j22j987.pcm": (16000, SCENE_SHENPI_OUTBOUND),
         "unknown_prefix_demo.pcm": (16000, SCENE_UNKNOWN),
@@ -139,9 +141,29 @@ def test_resolve_audio_scene_operator_mixed_and_rejects(tmp_path: Path):
     assert "shenpi_ai-badname" not in by_id
     assert "shepi_ai-h726h9999-Ph829888" not in by_id
     assert by_id["fenshen-276cc46a-bf3387be"].labels["audio_scene"] == SCENE_FENSHEN
+    assert by_id["cuishou-8954c68f-2ab22138"].labels["audio_scene"] == SCENE_CUISHOU
+    assert by_id["cuishou-8954c68f-2ab22138"].labels["source_sample_rate"] == 8000
     assert by_id["shenpi_ai-c24b27s-V2610091"].labels["source_sample_rate"] == 8000
     assert by_id["shepi_ai-7jsn7288-8j22j987"].labels["audio_scene"] == SCENE_SHENPI_OUTBOUND
     assert by_id["unknown_prefix_demo"].labels["audio_scene"] == SCENE_UNKNOWN
+
+
+def test_resolve_audio_scene_force_overrides_filename(tmp_path: Path):
+    root = tmp_path / "raw"
+    root.mkdir()
+    # Filename looks like fenshen@16k, but force cuishou@8k for the whole dir.
+    _write_pcm(root / "fenshen-should-be-forced.pcm", _sine_int16(8000))
+    scanned = Manifest.ingest(str(root), recursive=False)
+    op = OperatorRegistry.get("ingest.resolve_audio_scene")
+    kept = op.run(
+        scanned.samples,
+        _cfg(tmp_path, drop_rejected=True, force_scene=SCENE_CUISHOU),
+    )
+    assert len(kept) == 1
+    sample = kept[0]
+    assert sample.labels["audio_scene"] == SCENE_CUISHOU
+    assert sample.labels["source_sample_rate"] == 8000
+    assert sample.labels["audio_scene_prefix"] == "force:cuishou"
 
 
 def test_timestamps_to_kept_local_16k_slice():

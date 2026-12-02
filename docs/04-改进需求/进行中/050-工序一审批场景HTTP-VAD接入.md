@@ -25,6 +25,7 @@
 从原始文件的 stem（`Manifest.ingest` 生成的 `Sample.id`）判定。按用户确认，数字分身文件名均以 `fenshen` 开头。审批匹配已知前缀 `shenpi_ai-` 或 `shepi_ai-`。保留原始父源 ID 的拼写与大小写。
 
 - 以 `fenshen` 开头 → `fenshen`（数字分身）。例如 `fenshen-276cc46a-bf3387be`。分身匹配只看开头的 `fenshen`，不额外要求紧跟 `-`。裸 PCM 按现行 16000 Hz 配置解释，容器音频按文件头采样率处理。
+- 以 `cuishou` 开头 → `cuishou`（催收）。例如 `cuishou-8954c68f-2ab22138`。匹配只看开头的 `cuishou`，不额外要求紧跟 `-`。裸 PCM 按 8000 Hz 解释；规则版本 `audio_scene/v2`。入库后规范化到 16 kHz mono，但分身 FSMN 与审批 HTTP VAD 暂不选该场景。
 - `shenpi_ai-` 或 `shepi_ai-` → 按前两个 ASCII `-` 切分，检查第二个 `-` 后的**整个后缀**。含大写 `V` 或 `P` → `shenpi_interview`（审批_面谈），8000 Hz。例如 `shenpi_ai-c24b27s-V2610091`、`shepi_ai-h726h9999-Ph829888`、`shepi_ai-V726-8jP29887`。
 - 已确认审批前缀，且后缀无大写 `V/P` → `shenpi_outbound`（审批_外呼），16000 Hz。例如 `shepi_ai-7jsn7288-8j22j987`、`shepi_ai-V726-8j229887`。仅在前两段出现 `V/P` 不触发面谈。
 - 审批中段或后缀为空、缺第二个分隔符时记录命名不合约，进入入库拒绝记录。新入库中，未匹配已知前缀的文件可以继续按通用规则规范化，标记技术状态 `unknown`、计入未识别，两个场景 VAD 都不选中。历史 Manifest 缺少场景字段时，分身入口仍兼容 `fenshen` 前缀，已知审批前缀必须提示重入库，其他历史样本的通用 FSMN 调用维持原有兼容行为，场景保持缺省。

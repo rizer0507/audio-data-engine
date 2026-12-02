@@ -38,6 +38,12 @@ from audio_engine.core.sharded_run import (
     run_sharded_pipeline,
     run_staged_pipelines,
 )
+from audio_engine.core.audio_scene import (
+    FORCE_SCENE_NAMES,
+    FORCE_SCENE_PRODUCT_AUDIO_KEY,
+    FORCE_SCENE_PRODUCT_RATE,
+    parse_force_scene,
+)
 from audio_engine.core.source_naming import (
     apply_eval_name_to_single_pipeline,
     apply_source_name_to_single_pipeline,
@@ -211,6 +217,52 @@ def _apply_pipeline_config(cfg: PipelineConfig, config_file: Path) -> None:
         raise typer.BadParameter(
             f"--config={path} could not be applied: pipeline has no config-consuming step"
         )
+
+
+def _apply_audio_scene_force(cfg: PipelineConfig, audio_scene: str) -> None:
+    """Inject force_scene and scene-specific product rate/audio key (one value per run).
+
+    For ``cuishou``, also retarget ``pcm_to_wav`` / ``resample`` to 8 kHz and
+    ``resampled_8k``, and point ``quality.probe`` at that key. Other forced
+    scenes keep YAML defaults (16 kHz / ``resampled_16k``).
+    """
+    try:
+        scene = parse_force_scene(audio_scene)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if scene is None:
+        raise typer.BadParameter("--audio-scene is empty")
+    targets = [
+        step for step in cfg.steps if str(step.operator) == "ingest.resolve_audio_scene"
+    ]
+    if not targets:
+        raise typer.BadParameter(
+            "--audio-scene requires a pipeline with ingest.resolve_audio_scene "
+            f"(allowed: {', '.join(sorted(FORCE_SCENE_NAMES))})"
+        )
+    for step in targets:
+        step.params = {**(step.params or {}), "force_scene": scene}
+
+    product_rate = FORCE_SCENE_PRODUCT_RATE.get(scene)
+    product_key = FORCE_SCENE_PRODUCT_AUDIO_KEY.get(scene)
+    if product_rate is None or product_key is None:
+        return
+
+    for step in cfg.steps:
+        op = str(step.operator)
+        params = dict(step.params or {})
+        if op == "audio.pcm_to_wav":
+            params["sample_rate"] = int(product_rate)
+            # Headerless fallback aligns with forced scene source rate.
+            params["source_sample_rate"] = int(product_rate)
+            step.params = params
+        elif op == "audio.resample":
+            params["sample_rate"] = int(product_rate)
+            params["output_audio_key"] = product_key
+            step.params = params
+        elif op == "quality.probe":
+            params["input_audio_key"] = product_key
+            step.params = params
 
 
 def _apply_warehouse_source_overrides(cfg: PipelineConfig, overrides: dict) -> None:
@@ -606,6 +658,15 @@ def pipeline_run(
         "--source-dir",
         help="Raw audio directory (required with --source-name for data-cleaning pipelines)",
     ),
+    audio_scene: Optional[str] = typer.Option(
+        None,
+        "--audio-scene",
+        help=(
+            "Force one ingest scene for the whole source-dir "
+            f"({', '.join(sorted(FORCE_SCENE_NAMES))}). "
+            "Omitting keeps filename auto-routing. Not repeatable."
+        ),
+    ),
     join_manifest: Optional[list[str]] = typer.Option(
         None,
         "--join-manifest",
@@ -743,6 +804,11 @@ def pipeline_run(
         raise typer.BadParameter("--asr-run requires --source-name or --eval-name")
     if aggregate_base is not None and source_name is None:
         raise typer.BadParameter("--aggregate-base requires --source-name")
+    if audio_scene is not None:
+        try:
+            parse_force_scene(audio_scene)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
     if aggregate_base is not None and eval_name is not None:
         raise typer.BadParameter(
             "--aggregate-base is for multi_asr_aggregate / classify_external_gold; "
@@ -758,6 +824,11 @@ def pipeline_run(
     )
 
     if is_production_pipeline(config_path.resolve()):
+        if audio_scene is not None:
+            raise typer.BadParameter(
+                "production pipeline does not support --audio-scene yet; "
+                "run pipelines/audio_ingest.yaml with --audio-scene instead"
+            )
         if source_name is None:
             raise typer.BadParameter(
                 "production pipeline requires --source-name "
@@ -818,6 +889,11 @@ def pipeline_run(
                 "staged pipelines do not use --source-dir; pass --source-name only "
                 "(input is cleaned_<name>.parquet/.jsonl)"
             )
+        if audio_scene is not None:
+            raise typer.BadParameter(
+                "staged pipelines do not support --audio-scene; "
+                "run pipelines/audio_ingest.yaml as a single pipeline instead"
+            )
         if join_manifest:
             raise typer.BadParameter(
                 "staged pipelines do not support --join-manifest; "
@@ -873,6 +949,10 @@ def pipeline_run(
     cfg.mock = mock or cfg.mock
     cfg.execution_override = _execution_override(workers, executor, max_in_flight, checkpoint_every)
     cfg.resume = resume or cfg.resume
+
+    if audio_scene is not None:
+        _apply_audio_scene_force(cfg, audio_scene)
+        console.print(f"  Audio scene: [cyan]{parse_force_scene(audio_scene)}[/cyan] (forced)")
 
     cli_joins: list[dict] | None = None
     if join_manifest:

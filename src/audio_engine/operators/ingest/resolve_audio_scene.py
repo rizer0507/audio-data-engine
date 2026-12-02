@@ -9,10 +9,13 @@ from loguru import logger
 
 from audio_engine.core.audio_scene import (
     AUDIO_SCENE_RULE_VERSION,
+    SCENE_CUISHOU,
     SCENE_FENSHEN,
     SCENE_SHENPI_INTERVIEW,
     SCENE_SHENPI_OUTBOUND,
     SCENE_UNKNOWN,
+    force_audio_scene,
+    parse_force_scene,
     resolve_audio_scene,
 )
 from audio_engine.core.operator import ManifestOperator, OperatorConfig
@@ -44,19 +47,29 @@ class ResolveAudioSceneOperator(ManifestOperator):
 
     def run(self, samples: list[Sample], config: OperatorConfig) -> list[Sample]:
         drop_rejected = bool(config.params.get("drop_rejected", True))
+        try:
+            force_scene = parse_force_scene(config.params.get("force_scene"))
+        except ValueError as exc:
+            raise ValueError(f"ingest.resolve_audio_scene: {exc}") from exc
         stats = {
             "total": 0,
             SCENE_FENSHEN: 0,
+            SCENE_CUISHOU: 0,
             SCENE_SHENPI_INTERVIEW: 0,
             SCENE_SHENPI_OUTBOUND: 0,
             SCENE_UNKNOWN: 0,
             "rejected": 0,
             "reject_reasons": {},
+            "force_scene": force_scene,
         }
         kept: list[Sample] = []
         for sample in samples:
             stats["total"] += 1
-            resolution = resolve_audio_scene(sample.id)
+            resolution = (
+                force_audio_scene(force_scene)
+                if force_scene
+                else resolve_audio_scene(sample.id)
+            )
             updated = sample.model_copy(deep=True)
             updated.labels.update(resolution.as_labels())
             updated.add_lineage(
@@ -66,6 +79,7 @@ class ResolveAudioSceneOperator(ManifestOperator):
                     "rule_version": AUDIO_SCENE_RULE_VERSION,
                     "scene": resolution.scene,
                     "source_sample_rate": resolution.source_sample_rate,
+                    "force_scene": force_scene,
                 },
             )
             updated.mark_completed(self.full_name)
@@ -151,12 +165,14 @@ class ResolveAudioSceneOperator(ManifestOperator):
                 },
             )
         logger.info(
-            "ingest.resolve_audio_scene: total={} kept={} rejected={} "
-            "fenshen={} interview={} outbound={} unknown={}",
+            "ingest.resolve_audio_scene: total={} kept={} rejected={} force={} "
+            "fenshen={} cuishou={} interview={} outbound={} unknown={}",
             stats["total"],
             len(kept),
             stats["rejected"],
+            force_scene or "-",
             stats[SCENE_FENSHEN],
+            stats[SCENE_CUISHOU],
             stats[SCENE_SHENPI_INTERVIEW],
             stats[SCENE_SHENPI_OUTBOUND],
             stats[SCENE_UNKNOWN],

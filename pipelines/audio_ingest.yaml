@@ -1,9 +1,13 @@
-# 045 / 050：音频入库（统一场景识别 + 父源登记 + 16k mono ch0 规范化）
+# 045 / 050：音频入库（统一场景识别 + 父源登记 + 默认 16k mono ch0 规范化）
 # 与 VAD 切分拆开；产物为父源 Manifest，不是片段。
-# 同目录可混放 fenshen / 审批面谈(8k) / 审批外呼(16k)；写入 labels.audio_scene。
+# 默认可按文件名混放 fenshen / cuishou / 审批面谈(8k) / 审批外呼(16k)；
+# YAML 默认产物仍是 16 kHz → audio.resampled_16k。
+# 目录单一规格时用 --audio-scene 强制整批（fenshen|cuishou|shenpi_interview|shenpi_outbound）。
+# 特例：--audio-scene cuishou 时 CLI 会把 pcm_to_wav/resample 目标率改为 8000，
+# 产物键改为 audio.resampled_8k，probe 也读该键（源与产物均为 8 kHz）。
 #
 #   audio-data pipeline run pipelines/audio_ingest.yaml \
-#     --source-name "$BATCH" --source-dir /path/to/raw
+#     --source-name "$BATCH" --source-dir /path/to/raw --audio-scene cuishou
 #   → datasets/stage1/ingested/ingested_<BATCH>.parquet
 
 name: audio_ingest

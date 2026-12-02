@@ -36,10 +36,13 @@ export GLM_ASR_API_BASE=http://127.0.0.1:5570
 
 # ---------- 1) 入库（单独产生 ingested_$BATCH.parquet）----------
 # 统一场景识别 + 父源登记 + 16k mono 规范化 → datasets/stage1/ingested/ingested_$BATCH.parquet
-# 同目录可混放：fenshen*（分身 16k）、shenpi_ai-/shepi_ai-（审批；后缀含大写 V/P=面谈 8k，否则外呼 16k）
-# 写入 labels.audio_scene=fenshen|shenpi_interview|shenpi_outbound|unknown（展开为 label_audio_scene）
+# 推荐：目录只放一种规格，并用 --audio-scene 强制整批场景/源采样率（单值，不可重复）：
+#   fenshen(16k) | cuishou(8k，暂不接 VAD) | shenpi_interview(8k) | shenpi_outbound(16k)
+# 省略 --audio-scene 时仍按文件名自动识别（可混放）；展开列为 label_audio_scene
 # 历史错误审批入库须换新批次名从原始 PCM 重跑本步，不能只改标签
-audio-data pipeline run pipelines/audio_ingest.yaml --source-name "$BATCH" --source-dir "$SOURCE_DIR"
+# export AUDIO_SCENE=cuishou   # 或 fenshen / shenpi_interview / shenpi_outbound
+audio-data pipeline run pipelines/audio_ingest.yaml \
+  --source-name "$BATCH" --source-dir "$SOURCE_DIR" --audio-scene "${AUDIO_SCENE:?set fenshen|cuishou|shenpi_interview|shenpi_outbound}"
 
 # ---------- 2a) 分身 VAD（FSMN v9；只处理 fenshen / 历史兼容缺标记分身）----------
 # 输入 ingested_$BATCH.parquet → 输出 datasets/stage1/segments/segments_$BATCH.parquet

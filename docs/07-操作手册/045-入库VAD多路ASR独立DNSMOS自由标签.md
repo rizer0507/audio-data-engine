@@ -68,7 +68,7 @@ VAD 的实际并发是 `parallel_shards × source_workers`，当前默认 `8 × 
 | 合并证据 | `datasets/stage1/derived/prepared_evidence_<batch>.parquet` |
 | 自由 tag | `datasets/stage1/derived/tagged_free_tags_v2_<batch>.parquet` |
 
-统一入库按原始文件名标记场景：`fenshen*` → 分身 16 kHz；已知审批前缀 `shenpi_ai-` / `shepi_ai-` 且第二个 `-` 后后缀含大写 `V/P` → 面谈 8 kHz，否则外呼 16 kHz；未知前缀 → `unknown`（两路 VAD 都不选）。历史错误审批父源须换批次从原始 PCM 重入库。审批 HTTP VAD 见 [050](../04-改进需求/进行中/050-工序一审批场景HTTP-VAD接入.md)；`export SHENPI_VAD_API_BASE=...` 后跑 `pipelines/vad_segment_shenpi_batch.yaml`。
+统一入库默认识别文件名：`fenshen*` → 分身 16 kHz；`cuishou*` → 催收 8 kHz（仅入库采样率与场景标记，两路 VAD 暂不选）；已知审批前缀 `shenpi_ai-` / `shepi_ai-` 且第二个 `-` 后后缀含大写 `V/P` → 面谈 8 kHz，否则外呼 16 kHz；未知前缀 → `unknown`（两路 VAD 都不选）。目录已按单一规格整理时，可加不可重复的 `--audio-scene fenshen|cuishou|shenpi_interview|shenpi_outbound` 强制整批场景与源采样率，不再看文件名。历史错误审批入库须换批次从原始 PCM 重入库。审批 HTTP VAD 见 [050](../04-改进需求/进行中/050-工序一审批场景HTTP-VAD接入.md)；`export SHENPI_VAD_API_BASE=...` 后跑 `pipelines/vad_segment_shenpi_batch.yaml`。
 
 有业务 xlsx（含 `file_id`、`AI话术分类标签`）时，可在 VAD 之后、ASR/DNSMOS 之前跑：
 

@@ -2,6 +2,20 @@
 
 核对日期：2026-11-24。基于分支 `v4.1`、现有文档和部分相关历史对话整理；不是完整聊天导出。
 
+## 2026-12-01 ingested → audio-label-master 转换脚本
+
+`scripts/ingested_to_labelmaster_parquet.py`：读 `ingested_*.parquet`（或带同结构字段的引擎表），写出 `*_labelmaster.parquet`。若 `is_vad_segment=true` 且 `source_audio_id==id`（父源/预切通配），降为 legacy（`is_vad_segment=false`，`source_path=audio.resampled_16k`），避免平台 `source_audio_id must not equal child sample_id`；真切段保留并补 `business_record_id`。可选 `--batch`。示例：`python scripts/ingested_to_labelmaster_parquet.py -i datasets/stage1/ingested/<b>/ingested_<b>.parquet`。
+
+## 2026-12-02 --audio-scene cuishou 产物改为 8 kHz / resampled_8k
+
+CLI `_apply_audio_scene_force`：仅当 `--audio-scene cuishou` 时，除 `force_scene` 外再改写同流水线 `audio.pcm_to_wav.sample_rate=8000`、`audio.resample` 目标 8000 且 `output_audio_key=resampled_8k`、`quality.probe.input_audio_key=resampled_8k`。常量：`FORCE_SCENE_PRODUCT_RATE` / `FORCE_SCENE_PRODUCT_AUDIO_KEY`。未指定 force 或 force 其他场景时，YAML 默认仍是 16 kHz → `resampled_16k`。文件名自动识别 cuishou 但不传 `--audio-scene` 时产物仍按 YAML 16k。旧批需换批次名重跑。单测：`tests/test_audio_scene.py`。下游若仍只读 `resampled_16k`（如 labelmaster 转换脚本）需另开任务兼容 `resampled_8k`。
+
+## 2026-12-01 催收场景 cuishou 入库 8 kHz 与 --audio-scene 强制
+
+`resolve_audio_scene` 规则升至 `audio_scene/v2`：`cuishou*` → `labels.audio_scene=cuishou`、裸 PCM `source_sample_rate=8000`。未传 `--audio-scene cuishou` 时仍走 YAML 默认升到 16 kHz mono（见上条 12-02 特例）。分身 FSMN 与审批 HTTP VAD 均不选该场景（计 `other_scene`）。旧批次若曾按 `unknown`/16 kHz 误解码，须换新批次名从原始 PCM 重入库。
+
+入库 CLI 增加不可重复 `--audio-scene fenshen|cuishou|shenpi_interview|shenpi_outbound`：注入 `ingest.resolve_audio_scene` 的 `force_scene`，整目录强制该场景与源采样率（目录由操作员控规格）；省略则仍文件名自动识别。一步到位 production / staged 入口暂不转发该参数，请用 `pipelines/audio_ingest.yaml`。单测：`tests/test_audio_scene.py`。
+
 ## 2026-11-30 ingested eval parquet 全量补标点
 
 新增 `scripts/punctuate_ingested_eval_parquet.py`：对传入的 `ingested_*.parquet` 全表非空 `label_gold_text` 调用 `http://127.0.0.1:18085/api/punc`（可改 `--url`），按 `id` 缓存断点续跑；`--apply` 回写扁平列并同步 `labels.gold_text`，原地覆盖前备份。本机未连上该服务；需在标点服务本机执行，例如：`python scripts/punctuate_ingested_eval_parquet.py --parquet /path/to/ingested_0521-eval.parquet --apply`。
