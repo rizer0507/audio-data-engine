@@ -35,18 +35,34 @@ export QWEN_ASR_API_KEY=dummy
 export GLM_ASR_API_BASE=http://127.0.0.1:5570
 
 # ---------- 1) 入库（单独产生 ingested_$BATCH.parquet）----------
-# 父源登记 + 显式封装/重采样 → datasets/stage1/ingested/ingested_$BATCH.parquet
-# 交付键始终 audio.ingested；操作痕迹：pcm_wav（封装）/ resampled_8k|16k（重采样）
-# --resample 必填 true|false；目录含 .pcm/.raw 时必填 --pcm-sample-rate
-# --resample true 时必填 --target-sample-rate（8000|16000）
-# export PCM_SR=8000          # 有裸 PCM 时
-# export RESAMPLE=false       # 或 true
-# export TARGET_SR=16000      # 仅 RESAMPLE=true 时
+# 产物：datasets/stage1/ingested/ingested_$BATCH.parquet
+# 交付键：audio.ingested
+# 参数说明：
+#   --resample true|false     必填
+#   --pcm-sample-rate         目录里有 .pcm/.raw 时必填（解释裸 PCM 用）
+#   --target-sample-rate      仅 --resample true 时必填（8000 或 16000）
+#
+# 按场景选一条照抄（改 BATCH / SOURCE_DIR / 采样率数字即可）：
+
+# A) 纯 WAV，不重采样（文件头是多少就多少）
+# audio-data pipeline run pipelines/audio_ingest.yaml \
+#   --source-name "$BATCH" --source-dir "$SOURCE_DIR" \
+#   --resample false
+
+# B) 纯 WAV，重采样到 16k
+ audio-data pipeline run pipelines/audio_ingest.yaml \
+   --source-name "$BATCH" --source-dir "$SOURCE_DIR" \
+   --resample true --target-sample-rate 16000
+
+# C) 纯 PCM（例如 8k），只封装成 WAV，不重采样
+# audio-data pipeline run pipelines/audio_ingest.yaml \
+#   --source-name "$BATCH" --source-dir "$SOURCE_DIR" \
+#   --resample false --pcm-sample-rate 8000
+
+# D) 纯 PCM（例如 8k），直接重采样到 16k（推荐主路径）
 audio-data pipeline run pipelines/audio_ingest.yaml \
   --source-name "$BATCH" --source-dir "$SOURCE_DIR" \
-  --resample "${RESAMPLE:?set true|false}" \
-  ${PCM_SR:+--pcm-sample-rate "$PCM_SR"} \
-  ${TARGET_SR:+--target-sample-rate "$TARGET_SR"}
+  --resample true --target-sample-rate 16000 --pcm-sample-rate 8000
 
 # ---------- 2a) 分身 VAD（FSMN v9；只处理 fenshen / 历史兼容缺标记分身）----------
 # 输入 ingested_$BATCH.parquet → 输出 datasets/stage1/segments/segments_$BATCH.parquet
